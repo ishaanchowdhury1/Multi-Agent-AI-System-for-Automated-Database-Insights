@@ -66,6 +66,9 @@ def init_db(path: str = "/tmp/shop.db") -> sqlite3.Connection:
         ])
 
     conn.commit()
+
+    # Safety: from here on this connection can only read, never change data
+    conn.execute("PRAGMA query_only = ON")
     return conn
 
 
@@ -97,10 +100,13 @@ def get_schema() -> str:
 
 @tool
 def execute_sql(query: str) -> str:
-    """Execute a SQL query and return results."""
+    """Execute a single read-only SELECT query and return up to 50 rows."""
+    cleaned = query.strip().rstrip(";").strip()
+    if ";" in cleaned or not cleaned.lower().startswith(("select", "with")):
+        return "Error: only a single read-only SELECT query is allowed."
     try:
-        result = _conn.execute(query).fetchall()
-        return str(result)
+        rows = _conn.execute(cleaned).fetchmany(50)
+        return str(rows)
     except Exception as e:
         return f"Error: {str(e)}"
 
@@ -110,13 +116,21 @@ def generate_pdf_report(text: str, filename: str = "report.pdf") -> str:
     """Generate a PDF report from text and return its file path."""
     from fpdf import FPDF
     try:
+        # The built-in PDF font only supports basic Latin characters,
+        # so swap fancy symbols the model likes to write for plain ones.
+        replacements = {"\u2022": "-", "\u2013": "-", "\u2014": "-",
+                        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'}
+        for old, new in replacements.items():
+            text = text.replace(old, new)
+        text = text.encode("latin-1", "replace").decode("latin-1")
+
         pdf = FPDF()
         pdf.add_page()
         pdf.set_auto_page_break(auto=True, margin=15)
         pdf.set_font("Helvetica", size=12)
         for line in text.split("\n"):
-            pdf.multi_cell(0, 10, line)
-        file_path = f"/tmp/{filename}"
+            pdf.multi_cell(0, 10, line, new_x="LMARGIN", new_y="NEXT")
+        file_path = f"/tmp/{os.path.basename(filename)}"
         pdf.output(file_path)
         return file_path
     except Exception as e:
@@ -161,8 +175,9 @@ def build_subgraph(llm, tools_list, system_prompt: str):
 # ---------------------------------------------------------------------------
 
 def build_pipeline(openai_api_key: str):
-    os.environ["OPENAI_API_KEY"] = openai_api_key
-    llm = ChatOpenAI(model="gpt-4o-mini")
+    # The key goes straight into this session's model object. It is NOT put in
+    # an environment variable, so other visitors of the app can never see it.
+    llm = ChatOpenAI(model="gpt-4o-mini", api_key=openai_api_key)
 
     analyst_app = build_subgraph(llm, [get_schema],
         "You are a data analyst. Use get_schema to understand the database, "
