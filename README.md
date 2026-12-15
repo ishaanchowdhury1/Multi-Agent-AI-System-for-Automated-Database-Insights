@@ -1,141 +1,109 @@
-# 🤖 Multi-Agent AI System for Automated Database Insights
+# Multi-Agent AI System for Automated Database Insights
 
-A production-ready multi-agent pipeline built with **LangGraph** and **GPT-4o-mini** that autonomously analyzes a SQLite database, answers data questions, and generates a downloadable PDF report — all orchestrated by a Supervisor agent.
+A working prototype of a small team of AI agents that analyzes a SQLite database on its own. An **Analyst** asks questions, an **Expert** answers them with live SQL, a **Reviewer** writes a short summary, and a **Supervisor** decides who goes next. The result is a downloadable PDF report. Built with LangGraph, GPT-4o-mini and Streamlit.
 
----
+**Live demo:** https://multi-agent-db-insights.streamlit.app/
+You need your own OpenAI API key. Paste it in the sidebar. It is used only for your session and is never saved in the code or on disk.
 
-## 🏗️ Architecture
+## How it works
 
 ```
 User Prompt
      │
      ▼
 ┌─────────────┐
-│  Supervisor  │  ← Routes between agents
+│  Supervisor  │  ← decides which agent runs next
 └──────┬──────┘
        │
-  ┌────┴────────────────────┐
-  │          │              │
-  ▼          ▼              ▼
-Analyst   Expert        Reviewer
-  │          │              │
-Asks 10+  Queries DB    Summarizes +
-questions  via SQL      generates PDF
+  ┌────┴─────────────────────┐
+  │          │               │
+  ▼          ▼               ▼
+Analyst    Expert         Reviewer
+  │          │               │
+Asks 10+   Answers via    Writes summary
+questions  SQL queries    and the PDF
 ```
 
 | Agent | Role | Tools |
 |-------|------|-------|
-| **Supervisor** | Orchestrates the pipeline | Structured routing |
-| **Analyst** | Understands schema, asks insightful questions | `get_schema` |
-| **Expert** | Answers questions by running SQL queries | `get_schema`, `execute_sql` |
-| **Reviewer** | Summarizes findings, creates PDF report | `generate_pdf_report` |
+| Supervisor | Routes the work: Analyst, then Expert, then Reviewer | Structured routing |
+| Analyst | Reads the schema and asks at least 10 analytical questions | `get_schema` |
+| Expert | Answers those questions by querying the database | `get_schema`, `execute_sql` |
+| Reviewer | Writes an 8-line summary with 2 actionable insights and makes the PDF | `generate_pdf_report` |
 
----
+## Features
 
-## ✨ Features
+- Multi-agent loop built with LangGraph (a supervisor plus three agent sub-graphs)
+- Live streaming of each agent's output in the web page
+- PDF report you can download from the page
+- Clear error messages for a wrong key, no credit or no connection
 
-- 🔄 **Fully autonomous** multi-agent loop with LangGraph
-- 🗄️ **SQLite** database with users & orders tables
-- 📊 **Analyst agent** generates 10+ data-driven questions
-- 🔍 **Expert agent** answers via live SQL queries
-- 📝 **Reviewer agent** produces an 8-line summary + 2 actionable insights
-- 📥 **PDF report** download via Streamlit UI
-- 🔒 API key entered at runtime — never stored
+## Safety
 
----
+The agents get a database they can only read:
 
-## 🚀 Live Demo
+- The SQL tool accepts a **single `SELECT` query** and nothing else
+- The database connection itself is **read-only**, so even a bad query cannot change data
+- Each query returns at most 50 rows
+- The OpenAI key goes straight into your session's model and is not saved anywhere
 
-[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://multi-agent-db-insights.streamlit.app)
+## Run it locally
 
-> Replace the link above after deploying to Streamlit Cloud.
+You need Python 3.10 or newer.
 
----
-
-## 🛠️ Local Setup
-
-### 1. Clone the repo
 ```bash
-git clone https://github.com/Ishaan20072612/Multi-Agent-AI-System-for-Automated-Database-Insights.git
+git clone https://github.com/ishaanchowdhury1/Multi-Agent-AI-System-for-Automated-Database-Insights.git
 cd Multi-Agent-AI-System-for-Automated-Database-Insights
-```
-
-### 2. Create a virtual environment
-```bash
-python -m venv venv
-source venv/bin/activate      # Windows: venv\Scripts\activate
-```
-
-### 3. Install dependencies
-```bash
 pip install -r requirements.txt
-```
-
-### 4. Run the Streamlit app
-```bash
 streamlit run app.py
 ```
 
-### 5. Open in browser
-Go to `http://localhost:8501` and enter your OpenAI API key in the sidebar.
+Open http://localhost:8501 and enter your OpenAI API key in the sidebar.
 
----
-
-## ☁️ Deploy to Streamlit Cloud (Free)
-
-1. **Fork or push** this repo to your GitHub account
-2. Go to [share.streamlit.io](https://share.streamlit.io) and sign in with GitHub
-3. Click **New app** → select this repo → set **Main file path** to `app.py`
-4. Click **Deploy** — done in ~2 minutes!
-5. Share the public URL with anyone
-
-> ⚠️ Users will need to enter their own OpenAI API key in the sidebar. Your key is never embedded in the code.
-
----
-
-## 📁 Project Structure
+## Project structure
 
 ```
-├── app.py              # Streamlit UI
-├── agents.py           # Core LangGraph pipeline & agent logic
+├── app.py              # Streamlit web page
+├── agents.py           # LangGraph agents, tools and database setup
 ├── requirements.txt    # Python dependencies
 └── README.md
 ```
 
----
+## Sample database
 
-## 🧪 Sample Database
+A small shop database is created automatically:
 
-**users** (15 rows): id, name, email, signup_date  
-**orders** (15 rows): id, user_id, amount, status, order_date
+- `users` (15 rows): `id, name, email, signup_date`
+- `orders` (15 rows): `id, user_id, amount, status, order_date`
 
-Sample questions the Analyst asks:
+Questions the Analyst might ask (the model writes its own, so they change from run to run):
+
 - Which users have placed the most orders?
 - What is the average order value by month?
-- What percentage of orders are pending vs completed vs cancelled?
+- What share of orders are pending, completed or cancelled?
 - Which users signed up but never placed an order?
 
----
+## Tech stack
 
-## 🔧 Tech Stack
+| Library | Purpose |
+|---------|---------|
+| langgraph | Agent orchestration |
+| langchain, langchain-openai | LLM framework and OpenAI connection |
+| openai (GPT-4o-mini) | The model behind every agent |
+| fpdf2 | PDF generation |
+| streamlit | Web page |
 
-| Library | Version | Purpose |
-|---------|---------|---------|
-| `langchain` | 0.3.x | LLM framework |
-| `langchain-openai` | 0.3.x | OpenAI integration |
-| `langgraph` | 0.4.x | Agent orchestration |
-| `openai` | 1.x | GPT-4o-mini |
-| `fpdf` | 1.7.x | PDF generation |
-| `streamlit` | 1.x | Web UI |
+## Limitations
 
----
+- It works on the built-in sample database only. It does not connect to your own database yet.
+- The Supervisor is a language model, so routing is not guaranteed. A run can occasionally stop early.
+- Answers come from an AI model. Check the SQL steps shown on the page before trusting a number.
+- Each run uses your own OpenAI credit.
 
-## 📄 License
+## License
 
-MIT License — free to use, modify, and distribute.
+MIT License. See the `LICENSE` file.
 
----
+## Author
 
-## 👤 Author
-
-**Ishaan Chowdhury** · [@Ishaan20072612](https://github.com/Ishaan20072612)
+Ishaan Chowdhury · [@ishaanchowdhury1](https://github.com/ishaanchowdhury1)
