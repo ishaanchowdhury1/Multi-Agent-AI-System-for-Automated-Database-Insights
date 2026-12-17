@@ -3,7 +3,6 @@ Multi-Agent AI System for Automated Database Insights
 Core agent logic — separated from UI layer for clean architecture.
 """
 
-import sqlite3
 import os
 from typing import Annotated, Literal, TypedDict
 from pydantic import BaseModel, Field
@@ -14,73 +13,24 @@ from langgraph.graph import StateGraph, START
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 
-
-# ---------------------------------------------------------------------------
-# Database Setup
-# ---------------------------------------------------------------------------
-
-def init_db(path: str = "/tmp/shop.db") -> sqlite3.Connection:
-    conn = sqlite3.connect(path, check_same_thread=False)
-    conn.execute('''CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY, name TEXT, email TEXT, signup_date DATE)''')
-    conn.execute('''CREATE TABLE IF NOT EXISTS orders (
-        id INTEGER PRIMARY KEY, user_id INTEGER, amount REAL,
-        status TEXT, order_date DATE, FOREIGN KEY(user_id) REFERENCES users(id))''')
-
-    if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
-        conn.executemany("INSERT INTO users VALUES (?,?,?,?)", [
-            (1,'Alice','alice@example.com','2024-01-10'),
-            (2,'Bob','bob@example.com','2024-03-15'),
-            (3,'Charlie','charlie@example.com','2024-03-22'),
-            (4,'Diana','diana@example.com','2024-04-05'),
-            (5,'Eve','eve@example.com','2024-04-25'),
-            (6,'Frank','frank@example.com','2024-05-15'),
-            (7,'Grace','grace@example.com','2024-05-18'),
-            (8,'Henry','henry@example.com','2024-05-20'),
-            (9,'Ivy','ivy@example.com','2024-06-01'),
-            (10,'Jack','jack@example.com','2024-06-05'),
-            (11,'Kiran','kiran@example.com','2024-06-03'),
-            (12,'Lata','lata@example.com','2024-06-04'),
-            (13,'Manoj','manoj@example.com','2024-06-06'),
-            (14,'Fatin','fatin@example.com','2024-12-04'),
-            (15,'Oswa','oswa@example.com','2024-08-06'),
-        ])
-
-    if conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0:
-        conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?)", [
-            (1,1,250.00,'completed','2024-03-10'),
-            (2,2,100.00,'pending','2024-03-16'),
-            (3,3,320.00,'completed','2024-03-24'),
-            (4,4,180.00,'completed','2024-05-01'),
-            (5,5,210.00,'completed','2024-05-02'),
-            (6,1,180.00,'completed','2024-03-18'),
-            (7,2,120.00,'completed','2024-03-20'),
-            (8,1,300.00,'completed','2024-04-01'),
-            (9,3,80.00,'cancelled','2024-04-10'),
-            (10,4,250.00,'pending','2024-05-05'),
-            (11,6,400.00,'completed','2024-05-20'),
-            (12,7,320.00,'completed','2024-05-22'),
-            (13,8,150.00,'pending','2024-05-25'),
-            (14,9,220.00,'completed','2024-06-02'),
-            (15,10,500.00,'completed','2024-06-06'),
-        ])
-
-    conn.commit()
-
-    # Safety: from here on this connection can only read, never change data
-    conn.execute("PRAGMA query_only = ON")
-    return conn
+from db import DEFAULT_DB_PATH, ReadOnlyDB, ensure_demo_db, format_result
 
 
 # ---------------------------------------------------------------------------
-# Global connection (set at runtime)
+# Database (see db.py: read-only, authorizer, time limit, 50-row cap)
 # ---------------------------------------------------------------------------
 
-_conn: sqlite3.Connection = None
+def init_db(path: str = None) -> ReadOnlyDB:
+    """Make sure the demo database exists and return a read-only handle to it."""
+    return ReadOnlyDB(ensure_demo_db(path or DEFAULT_DB_PATH))
 
-def set_connection(conn: sqlite3.Connection):
-    global _conn
-    _conn = conn
+
+_db: ReadOnlyDB = None
+
+
+def set_connection(db: ReadOnlyDB):
+    global _db
+    _db = db
 
 
 # ---------------------------------------------------------------------------
@@ -89,26 +39,14 @@ def set_connection(conn: sqlite3.Connection):
 
 @tool
 def get_schema() -> str:
-    """Return the database schema."""
-    schema = ""
-    for table in ["users", "orders"]:
-        rows = _conn.execute(f"PRAGMA table_info({table})").fetchall()
-        cols = ", ".join([f"{r[1]} {r[2]}" for r in rows])
-        schema += f"{table}({cols})\n"
-    return schema.strip()
+    """Return every table with its columns, foreign keys and row count."""
+    return _db.schema_text()
 
 
 @tool
 def execute_sql(query: str) -> str:
-    """Execute a single read-only SELECT query and return up to 50 rows."""
-    cleaned = query.strip().rstrip(";").strip()
-    if ";" in cleaned or not cleaned.lower().startswith(("select", "with")):
-        return "Error: only a single read-only SELECT query is allowed."
-    try:
-        rows = _conn.execute(cleaned).fetchmany(50)
-        return str(rows)
-    except Exception as e:
-        return f"Error: {str(e)}"
+    """Run one read-only SELECT query. Returns column names and up to 50 rows, or an error message."""
+    return format_result(_db.query(query))
 
 
 @tool

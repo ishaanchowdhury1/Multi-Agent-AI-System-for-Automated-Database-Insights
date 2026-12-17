@@ -40,12 +40,15 @@ questions  SQL queries    and the PDF
 
 ## Safety
 
-The agents get a database they can only read:
+The agents get a database they can only read. This is enforced inside SQLite, not by checking the text of the query:
 
-- The SQL tool accepts a **single `SELECT` query** and nothing else
-- The database connection itself is **read-only**, so even a bad query cannot change data
-- Each query returns at most 50 rows
-- The OpenAI key goes straight into your session's model and is not saved anywhere
+- The database file is opened **read-only** (`mode=ro`), so SQLite itself refuses any write.
+- A SQLite **authorizer** allows only `SELECT` and column reads. `INSERT`, `DROP`, `PRAGMA`, `ATTACH`, `VACUUM`, `load_extension` and everything else is refused before it runs.
+- Only **one statement** runs at a time, and anything that is not a real `SELECT` is refused.
+- A **3-second time limit** stops runaway queries, and each query returns at most **50 rows**.
+- The OpenAI key goes straight into your session's model and is not saved anywhere.
+
+Tested: 35 attack queries (drops, deletes, inserts, stacked statements, `ATTACH`, `PRAGMA writable_schema`, writes hidden in a `WITH`, `load_extension`, runaway recursion and more) are all refused, and the database file is byte-for-byte unchanged afterwards. 16 realistic analytics queries (joins, `WITH`, window functions, a `;` inside a text value) are all allowed.
 
 ## Run it locally
 
@@ -63,25 +66,35 @@ Open http://localhost:8501 and enter your OpenAI API key in the sidebar.
 ## Project structure
 
 ```
-├── app.py              # Streamlit web page
-├── agents.py           # LangGraph agents, tools and database setup
-├── requirements.txt    # Python dependencies
+├── app.py                  # Streamlit web page
+├── agents.py               # LangGraph agents and their tools
+├── db.py                   # Demo database and the read-only SQL layer
+├── conftest.py             # Lets pytest import the modules
+├── tests/                  # 73 tests
+├── requirements.txt        # Python dependencies
+├── requirements-dev.txt    # Adds pytest
 └── README.md
 ```
 
+Run the tests with `pip install -r requirements-dev.txt` and then `pytest`. They need no API key and no network.
+
 ## Sample database
 
-A small shop database is created automatically:
+A made-up shop database is built automatically from a fixed random seed, so every run has the same rows:
 
-- `users` (15 rows): `id, name, email, signup_date`
-- `orders` (15 rows): `id, user_id, amount, status, order_date`
+- `customers` (300 rows): `id, name, email, city, segment, signup_date`
+- `products` (24 rows): `id, name, category, price`
+- `orders` (1,500 rows, all in 2024): `id, customer_id, order_date, status, channel`
+- `order_items` (about 2,800 rows): `id, order_id, product_id, quantity, unit_price`
+
+A few patterns are planted on purpose, so the agents have something real to find, and the tests check that they are there: orders from the mobile app are cancelled about 3 times as often as web orders (about 20% against 7%), Fitness products gain share of sales over the year, about a quarter of customers never order, and a small group of customers places a large share of the orders.
 
 Questions the Analyst might ask (the model writes its own, so they change from run to run):
 
-- Which users have placed the most orders?
-- What is the average order value by month?
-- What share of orders are pending, completed or cancelled?
-- Which users signed up but never placed an order?
+- Which channel has the highest cancellation rate?
+- How does revenue change month by month?
+- Which product categories are growing?
+- Which customers signed up but never placed an order?
 
 ## Tech stack
 
