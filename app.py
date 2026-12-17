@@ -5,6 +5,15 @@ Streamlit UI for Multi-Agent AI System for Automated Database Insights
 import os
 import streamlit as st
 from agents import init_db, set_connection, build_pipeline, run_pipeline
+from db import DEFAULT_DB_PATH, TABLE_DESCRIPTIONS, ReadOnlyDB, ensure_demo_db
+
+@st.cache_resource
+def schema_text() -> str:
+    handle = ReadOnlyDB(ensure_demo_db(DEFAULT_DB_PATH))
+    text = handle.schema_text()
+    handle.close()
+    return text
+
 
 # ---------------------------------------------------------------------------
 # Page config
@@ -79,9 +88,10 @@ with st.sidebar:
 
     st.divider()
     st.header("🗄️ Database")
-    st.markdown("**Tables:**\n- `users` — 15 sample users\n- `orders` — 15 sample orders")
-    st.caption("Schema")
-    st.code("users(id, name, email, signup_date)\norders(id, user_id, amount, status, order_date)", language=None)
+    st.markdown("**Tables:**\n" + "\n".join(f"- `{name}`: {text}" for name, text in TABLE_DESCRIPTIONS))
+    with st.expander("Full schema"):
+        st.code(schema_text(), language=None)
+    st.caption("Made-up data. The agents can only read it, never change it.")
 
     st.divider()
     st.header("🧠 Agent Pipeline")
