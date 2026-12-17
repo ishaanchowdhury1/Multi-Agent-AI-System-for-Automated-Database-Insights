@@ -4,8 +4,13 @@ Streamlit UI for Multi-Agent AI System for Automated Database Insights
 
 import os
 import streamlit as st
-from agents import init_db, set_connection, build_pipeline, run_pipeline
+from agents import build_pipeline, init_db, run_pipeline
 from db import DEFAULT_DB_PATH, TABLE_DESCRIPTIONS, ReadOnlyDB, ensure_demo_db
+from demo_mode import DemoLLM
+
+DEMO = "Offline demo (scripted, no key needed)"
+LIVE = "Live (your OpenAI key, GPT-4o-mini)"
+
 
 @st.cache_resource
 def schema_text() -> str:
@@ -56,7 +61,7 @@ st.markdown("""
         font-family: 'Space Mono', monospace;
         margin-bottom: 6px;
     }
-    .badge-supervisor { background: #1A237E; color: #82B1FF; }
+    .badge-controller { background: #1A237E; color: #82B1FF; }
     .badge-analyst    { background: #1B5E20; color: #69F0AE; }
     .badge-expert     { background: #4A148C; color: #EA80FC; }
     .badge-reviewer   { background: #BF360C; color: #FFAB40; }
@@ -74,17 +79,26 @@ st.markdown('<div class="subtitle">Powered by LangGraph · GPT-4o-mini · SQLite
 st.divider()
 
 # ---------------------------------------------------------------------------
-# Sidebar — API key + DB info
+# Sidebar: mode, API key, database info
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.header("⚙️ Configuration")
-    api_key = st.text_input(
-        "OpenAI API Key",
-        type="password",
-        placeholder="sk-...",
-        help="Your key is never stored. It's used only for this session.",
-    )
-    st.caption("🔒 Key is only held in memory for this session.")
+    mode = st.radio("Mode", [DEMO, LIVE], key="mode")
+    api_key = ""
+    if mode == LIVE:
+        api_key = st.text_input(
+            "OpenAI API Key",
+            type="password",
+            placeholder="sk-...",
+            help="Your key is never stored. It's used only for this session.",
+        )
+        st.caption("🔒 Key is only held in memory for this session.")
+    else:
+        st.caption(
+            "No AI model is used in this mode. The questions and SQL are written by hand. "
+            "The numbers are computed live from the database through the same read-only "
+            "layer and checked pipeline as the live mode."
+        )
 
     st.divider()
     st.header("🗄️ Database")
@@ -96,7 +110,7 @@ with st.sidebar:
     st.divider()
     st.header("🧠 Agent Pipeline")
     st.code(
-        "Supervisor\n"
+        "Controller (fixed order, checks + retries)\n"
         "  ├─ Analyst    (asks questions)\n"
         "  ├─ Expert     (queries DB)\n"
         "  └─ Reviewer   (writes report + PDF)",
@@ -114,6 +128,8 @@ with col1:
         value="Generate a summary report based on the tables in my database.",
         height=100,
     )
+    if mode == DEMO:
+        st.caption("In demo mode the request text is not used: the script always runs the same 10 questions.")
 
 with col2:
     st.write("")
@@ -123,35 +139,61 @@ with col2:
 
 if clear_btn:
     st.session_state.pop("results", None)
+    st.session_state.pop("audit", None)
     st.rerun()
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+BADGE = {
+    "analyst":  ("badge-analyst",  "📊 ANALYST"),
+    "expert":   ("badge-expert",   "🔬 EXPERT"),
+    "reviewer": ("badge-reviewer", "📝 REVIEWER"),
+}
+
+
+def show_message(role, content):
+    """Draw one agent message. Notes from the controller ('Check: ...') stand out."""
+    if content.startswith("Check:"):
+        st.warning(content)
+        return
+    with st.chat_message(role):
+        st.write(content)
+
+
+def show_audit(queries):
+    """List every SQL query that was run, with its result or its error."""
+    good = sum(1 for q in queries if q["ok"])
+    with st.expander(f"🔎 SQL audit trail: {len(queries)} queries run, {good} worked", expanded=False):
+        for number, q in enumerate(queries, 1):
+            st.markdown(f"**Query {number}** {'✅' if q['ok'] else '❌ refused or failed'}")
+            st.code(q["sql"], language="sql")
+            st.code(q["text"], language=None)
+
 
 # ---------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------
-BADGE = {
-    "supervisor": ("badge-supervisor", "🧭 SUPERVISOR"),
-    "analyst":    ("badge-analyst",    "📊 ANALYST"),
-    "expert":     ("badge-expert",     "🔬 EXPERT"),
-    "reviewer":   ("badge-reviewer",   "📝 REVIEWER"),
-}
-
 if run_btn:
-    if not api_key:
+    if mode == LIVE and not api_key:
         st.error("⚠️ Please enter your OpenAI API key in the sidebar.")
         st.stop()
     if not prompt.strip():
         st.error("⚠️ Please enter a prompt.")
         st.stop()
 
+    handle = None
     try:
-        # Init DB
-        conn = init_db()
-        set_connection(conn)
-
-        pipeline = build_pipeline(api_key)
+        handle = init_db()
+        if mode == DEMO:
+            pipeline = build_pipeline(llm=DemoLLM(handle), db=handle)
+        else:
+            pipeline = build_pipeline(api_key, db=handle)
 
         st.divider()
         st.subheader("📡 Live Agent Output")
+        if mode == DEMO:
+            st.info("Scripted demo: no AI model is used. Switch to Live mode to run GPT-4o-mini.")
 
         results = []
         pdf_path = None
@@ -160,7 +202,7 @@ if run_btn:
         with output_container:
             with st.spinner("Agents are working..."):
                 for node, messages in run_pipeline(pipeline, prompt):
-                    cls, label = BADGE.get(node, ("badge-supervisor", node.upper()))
+                    cls, label = BADGE.get(node, ("badge-controller", node.upper()))
                     st.markdown(f'<span class="node-badge {cls}">{label}</span>', unsafe_allow_html=True)
 
                     for msg in messages:
@@ -169,14 +211,7 @@ if run_btn:
                             continue
 
                         msg_type = getattr(msg, "type", "ai")
-
-                        if msg_type == "human":
-                            with st.chat_message("user"):
-                                st.write(content)
-                        else:
-                            with st.chat_message("assistant"):
-                                st.write(content)
-
+                        show_message("user" if msg_type == "human" else "assistant", content)
                         results.append((node, msg_type, content))
 
                         # Check if a PDF was generated
@@ -184,6 +219,8 @@ if run_btn:
                             pdf_path = content.strip()
 
                     st.divider()
+
+        audit = list(pipeline.log.queries)
 
     except Exception as e:
         # LangChain may wrap OpenAI errors in subclasses, so check the whole class family
@@ -199,6 +236,11 @@ if run_btn:
         else:
             st.error(f"Something went wrong: {e}")
         st.stop()
+    finally:
+        if handle is not None:
+            handle.close()
+
+    show_audit(audit)
 
     # PDF download
     if pdf_path and os.path.exists(pdf_path):
@@ -215,13 +257,14 @@ if run_btn:
         st.warning("The agents finished, but no PDF report was created. Please run the pipeline again.")
 
     st.session_state["results"] = results
+    st.session_state["audit"] = audit
 
 elif "results" in st.session_state:
     st.divider()
     st.subheader("📡 Previous Output")
     for node, msg_type, content in st.session_state["results"]:
-        cls, label = BADGE.get(node, ("badge-supervisor", node.upper()))
+        cls, label = BADGE.get(node, ("badge-controller", node.upper()))
         st.markdown(f'<span class="node-badge {cls}">{label}</span>', unsafe_allow_html=True)
-        role = "user" if msg_type == "human" else "assistant"
-        with st.chat_message(role):
-            st.write(content)
+        show_message("user" if msg_type == "human" else "assistant", content)
+    if st.session_state.get("audit"):
+        show_audit(st.session_state["audit"])
