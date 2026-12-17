@@ -244,6 +244,7 @@ def test_whole_app_runs_end_to_end_with_the_fake_model(monkeypatch):
     monkeypatch.setattr(agents, "ChatOpenAI", lambda **kwargs: llm)
     app = str(Path(__file__).resolve().parent.parent / "app.py")
     at = AppTest.from_file(app, default_timeout=60).run()
+    at.sidebar.radio[0].set_value("Live (your OpenAI key, GPT-4o-mini)").run()
     at.sidebar.text_input[0].set_value("sk-fake").run()
     at.button[0].click().run()
     assert not at.exception
