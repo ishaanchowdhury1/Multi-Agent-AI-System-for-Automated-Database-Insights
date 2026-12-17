@@ -1,6 +1,6 @@
 # Multi-Agent AI System for Automated Database Insights
 
-A working prototype of a small team of AI agents that analyzes a SQLite database on its own. An **Analyst** asks questions, an **Expert** answers them with live SQL, a **Reviewer** writes a short summary, and a **Supervisor** decides who goes next. The result is a downloadable PDF report. Built with LangGraph, GPT-4o-mini and Streamlit.
+A working prototype of a small team of AI agents that analyzes a SQLite database on its own. An **Analyst** asks questions, an **Expert** answers them with live SQL, and a **Reviewer** writes a short summary. A controller runs them in a fixed order, checks each result and retries when a check fails. The result is a downloadable PDF report. Built with LangGraph, GPT-4o-mini and Streamlit.
 
 **Live demo:** https://multi-agent-db-insights.streamlit.app/
 You need your own OpenAI API key. Paste it in the sidebar. It is used only for your session and is never saved in the code or on disk.
@@ -8,35 +8,54 @@ You need your own OpenAI API key. Paste it in the sidebar. It is used only for y
 ## How it works
 
 ```
-User Prompt
+User request
      │
      ▼
-┌─────────────┐
-│  Supervisor  │  ← decides which agent runs next
-└──────┬──────┘
-       │
-  ┌────┴─────────────────────┐
-  │          │               │
-  ▼          ▼               ▼
-Analyst    Expert         Reviewer
-  │          │               │
-Asks 10+   Answers via    Writes summary
-questions  SQL queries    and the PDF
+ Analyst ──► check: at least 10 questions?  ──► retry, or continue with fewer, or stop
+     │
+     ▼
+ Expert  ──► check: enough SQL queries worked? ──► retry with the errors, or use the raw results
+     │
+     ▼
+ Reviewer ─► check: was a PDF created?  ──► retry, or build the PDF directly
+     │
+     ▼
+ PDF report
 ```
 
 | Agent | Role | Tools |
 |-------|------|-------|
-| Supervisor | Routes the work: Analyst, then Expert, then Reviewer | Structured routing |
 | Analyst | Reads the schema and asks at least 10 analytical questions | `get_schema` |
 | Expert | Answers those questions by querying the database | `get_schema`, `execute_sql` |
 | Reviewer | Writes an 8-line summary with 2 actionable insights and makes the PDF | `generate_pdf_report` |
 
+The three agents are LangGraph agents. The order is always analyst, expert, reviewer, so no language model decides the routing. The controller is a LangGraph state machine written in plain Python, which makes a run cheaper and more predictable.
+
 ## Features
 
-- Multi-agent loop built with LangGraph (a supervisor plus three agent sub-graphs)
+- Multi-agent pipeline built with LangGraph (three agents and a checking controller)
 - Live streaming of each agent's output in the web page
 - PDF report you can download from the page
 - Clear error messages for a wrong key, no credit or no connection
+- Fault tolerance that is covered by tests (see the next section)
+
+## When something goes wrong
+
+Every row below is tested offline with a scripted fake model, which forces the failure on purpose.
+
+| Failure | What happens |
+|---------|--------------|
+| The analyst gives too few questions | It is asked again. After 3 tries the run continues with 3 or more questions, or stops cleanly with fewer |
+| The expert writes bad SQL | The error goes back to the model, which can fix the query. If too few queries worked, it is asked again and told the errors |
+| The expert never writes a final answer or runs out of steps | The raw results of its SQL queries are passed on to the reviewer |
+| The expert loops forever | A budget of 30 SQL queries per run and a step limit per agent stop it |
+| The model tries `DROP` or `DELETE` | The query is refused and the database is unchanged |
+| The reviewer does not create a PDF | It is asked again, then the PDF is built directly from its summary |
+| Nothing useful can be done (no questions, no working query) | The run stops with a clear message and does not call the later agents |
+| Two people use the app at the same time | Each run has its own tools, log and report file, so reports never overwrite each other |
+| A wrong key, no credit, no network | The error is shown. Model calls time out after 60 seconds and retry twice on network errors |
+
+These checks protect against an agent failing to finish its job. They do not check that an answer is correct.
 
 ## Safety
 
@@ -67,10 +86,11 @@ Open http://localhost:8501 and enter your OpenAI API key in the sidebar.
 
 ```
 ├── app.py                  # Streamlit web page
-├── agents.py               # LangGraph agents and their tools
+├── agents.py               # LangGraph agents, tools and the checking pipeline
+├── checks.py               # Pure checks on agent output (question extraction and so on)
 ├── db.py                   # Demo database and the read-only SQL layer
 ├── conftest.py             # Lets pytest import the modules
-├── tests/                  # 73 tests
+├── tests/                  # 96 tests, with a scripted fake model in fake_llm.py
 ├── requirements.txt        # Python dependencies
 ├── requirements-dev.txt    # Adds pytest
 └── README.md
@@ -109,7 +129,8 @@ Questions the Analyst might ask (the model writes its own, so they change from r
 ## Limitations
 
 - It works on the built-in sample database only. It does not connect to your own database yet.
-- The Supervisor is a language model, so routing is not guaranteed. A run can occasionally stop early.
+- The pipeline is tested with a scripted fake model, not with real GPT-4o-mini output. How often the real model writes correct SQL has not been measured yet.
+- The checks make sure each agent finishes its job. They do not check that its numbers are right.
 - Answers come from an AI model. Check the SQL steps shown on the page before trusting a number.
 - Each run uses your own OpenAI credit.
 
